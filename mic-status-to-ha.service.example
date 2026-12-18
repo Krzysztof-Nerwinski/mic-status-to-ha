@@ -4,9 +4,11 @@ Description=Sync microphone status to Home Assistant
 [Service]
 Type=simple
 ExecStart=python3 /path/to/script/mic-status-to-ha.py
-Environment=HA_URL=insert-ha-url-here
-Environment=HA_BEARER_TOKEN=insert-ha-bearer-token-here
-Environment=HA_ENTITY_ID=insert-entity-id-here
-Environment=MONITORED_DEVICE=name-of-the-device-to-monitor-from-pactl-list-sources
+# HA_URL, HA_BEARER_TOKEN and HA_ENTITY_ID; keep this file chmod 600
+EnvironmentFile=%h/.config/mic-status-to-ha.env
+# retry after network or PipeWire failures, e.g. at boot before Wi-Fi is up
+Restart=always
+RestartSec=10
+
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

@@ -2,7 +2,8 @@
 
 This is a simple Python script that synchronizes the status of a microphone inside Linux OS
 with Home Assistant.
-It checks microphone status inside: /proc/asound/card0/pcm0p/sub0/status file and then sends it to Home Assistant
+It reports the microphone as used when any application records from any input device
+(`pactl list source-outputs`; recordings of speaker monitors are ignored) and sends it to Home Assistant
 using a REST API call.
 
 # Configuration
@@ -13,16 +14,9 @@ using a REST API call.
    account: https://developers.home-assistant.io/docs/auth_api/#making-authenticated-requests
 2. Create helper boolean input that will represent microphone status: https://www.home-assistant.io/integrations/input_boolean/
 
-## Getting microphone device name
+## Requirements
 
-1. Install `pactl` tool by running:
-   ```bash
-   sudo apt update
-   sudo apt install pulseaudio-utils
-   ```
-   
-2. Find your monitored microphone device name by using `pactl list sources` command. 
-   Example device name: `alsa_input.usb-046d_Brio_500_2238LZ515048-02.iec958-stereo`
+`pactl` 16 or newer (JSON output), from `pulseaudio-utils` (works with PipeWire too).
 
 ## Systemd Service Configuration
 
@@ -33,19 +27,14 @@ To start the script on system startup, follow these steps:
    cp mic-status-to-ha.service.example mic-status-to-ha.service
    ```
 
-2. Edit the `mic-status-to-ha.service` file and replace the following:
+2. Change the script path in `ExecStart`.
 
-   * Change script path in `ExecStart` directive
-   * Change `HA_URL` to your ha instance url
-   * Change `HA_BEARER_TOKEN` to your ha long-lived access token
-   * Change `HA_ENTITY_ID` to your ha entity id
-   * Change `MONITORED_DEVICE` to your monitored device name
-
-3. Move the renamed file to the Systemd user directory as root:
+3. Create `~/.config/mic-status-to-ha.env` with `HA_URL`, `HA_BEARER_TOKEN` and `HA_ENTITY_ID` (one `NAME=value` per line),
+   make it private with `chmod 600 ~/.config/mic-status-to-ha.env`, and move the unit to the user directory:
    ```bash
-   sudo mv mic-status-to-ha.service /etc/systemd/user/
+   mv mic-status-to-ha.service ~/.config/systemd/user/
    ```
-   
+
 4. Reload systemd user service:
    ```bash
    systemctl --user daemon-reload
@@ -58,7 +47,7 @@ To start the script on system startup, follow these steps:
 
 6. Start the service:
    ```bash
-   systemctl start mic-status-to-ha.service
+   systemctl --user start mic-status-to-ha.service
    ```
 
 7. Verify the status of the service using:
@@ -73,6 +62,11 @@ Export all required variables to environment and run the script:
 export HA_URL=
 export HA_BEARER_TOKEN=
 export HA_ENTITY_ID=
-export MONITORED_DEVICE=
-python3 mic_status_to_ha.py
+python3 mic-status-to-ha.py
+```
+
+# Tests
+
+```bash
+python3 -m unittest test_mic_status
 ```

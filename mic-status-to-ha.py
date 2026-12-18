@@ -3,7 +3,6 @@
 import json
 import logging
 import os
-import re
 from argparse import ArgumentParser
 from dataclasses import dataclass, field
 from http.client import HTTPException
@@ -18,7 +17,6 @@ class Config:
     ha_url: str
     ha_bearer_token: str
     ha_entity_id: str
-    monitored_device_name: str
     log_level: str = "INFO"
     ha_headers: dict = field(init=False)
 
@@ -29,8 +27,6 @@ class Config:
             raise ValueError("Bearer token is required")
         if not self.ha_entity_id:
             raise ValueError("Entity ID is required")
-        if not self.monitored_device_name:
-            raise ValueError("Monitored device name is required")
         self.ha_headers = {
             "Authorization": f"Bearer {self.ha_bearer_token}",
             "Content-Type": "application/json",
@@ -39,11 +35,11 @@ class Config:
 
 def get_entity_data(config: Config) -> Optional[dict]:
     """Fetches the current state of the provided entity."""
-    request = Request(f"{config.ha_url}/api/states/{config.ha_entity_id}", headers=config.ha_headers, method="GET")
     try:
-        with urlopen(request) as response:
+        request = Request(f"{config.ha_url}/api/states/{config.ha_entity_id}", headers=config.ha_headers, method="GET")
+        with urlopen(request, timeout=10) as response:
             response_data_str = response.read().decode("utf-8")
-    except HTTPException as e:
+    except (HTTPException, OSError) as e:
         logging.error(f"Failed to fetch entity state: {e}")
         return None
     return json.loads(response_data_str)
@@ -58,46 +54,34 @@ def change_entity_data(config: Config, updated_state: dict) -> Optional[dict]:
             method="POST",
             data=json.dumps(updated_state).encode("utf-8"),
         )
-        with urlopen(request) as response:
+        with urlopen(request, timeout=10) as response:
             response_data_str = response.read().decode("utf-8")
-    except HTTPException as e:
+    except (HTTPException, OSError) as e:
         logging.error(f"Failed to update entity state: {e}")
         return None
     return json.loads(response_data_str)
 
 
-def get_names_with_states_from_pa_ctl_stdout(cmd_output: str):
-    devices = []
-    device_pattern = r"Source #\d+\n\tState: (\w+)\n\tName: (.+?)\n"
-
-    matches = re.finditer(device_pattern, cmd_output)
-    for match in matches:
-        state = match.group(1)
-        name = match.group(2)
-        devices.append({"name": name, "state": state})
-
-    return devices
+def is_mic_in_use(source_outputs: list, sources: list) -> bool:
+    """Returns True if any app records from a real input (not a speaker monitor)."""
+    monitor_indexes = {s["index"] for s in sources if s["name"].endswith(".monitor")}
+    return any(o["source"] not in monitor_indexes and not o["corked"] for o in source_outputs)
 
 
-def get_mic_status(device_name: str) -> bool:
-    """Returns True if the mic is active, and False otherwise."""
+def pactl_json(*args: str) -> list:
+    return json.loads(check_output(["/bin/pactl", "-f", "json", "list", *args]))
+
+
+def get_mic_status() -> bool:
+    """Returns True if any microphone is being recorded, and False otherwise."""
     try:
-        res = check_output(["/bin/pactl", "list", "sources"]).decode("utf-8")
+        source_outputs = pactl_json("source-outputs")
+        sources = pactl_json("sources")
     except Exception as e:
         logging.error(f"Failed to get mic status: {e}")
         return False
-    devices = get_names_with_states_from_pa_ctl_stdout(res)
-    logging.debug(f"Found devices: {devices}")
-
-    monitored_device = next((d for d in devices if d["name"] == device_name), None)
-    logging.debug(f"Monitored device: {monitored_device}")
-
-    if not monitored_device:
-        logging.error(f"Device {device_name} not found in devices: {devices}")
-        return False
-
-    logging.debug(f"Monitored device state: {monitored_device['state']}")
-    return monitored_device["state"] == "RUNNING"
+    logging.debug(f"Recording streams: {[o['properties'].get('application.name') for o in source_outputs]}")
+    return is_mic_in_use(source_outputs, sources)
 
 
 def main(config: Config):
@@ -116,15 +100,18 @@ def main(config: Config):
                 logging.info(f"Initial entity state: {entity_data}")
 
         ha_mic_state_is_on = entity_data.get("state") == "on"
-        mic_is_on = get_mic_status(config.monitored_device_name)
+        mic_is_on = get_mic_status()
 
         if mic_is_on != ha_mic_state_is_on:
             new_state = {
                 "attributes": entity_data["attributes"],
-                "entity_id": entity_data["attributes"],
+                "entity_id": config.ha_entity_id,
                 "state": "on" if mic_is_on else "off"
             }
             entity_data = change_entity_data(config, new_state)
+            if entity_data is None:
+                sleep(5)
+                continue
             logging.info(f"Changed entity state to: {entity_data}")
         else:
             logging.debug("No change in mic status")
@@ -141,7 +128,6 @@ def parse_config() -> Config:
         ha_url=os.environ.get("HA_URL"),
         ha_bearer_token=os.environ.get("HA_BEARER_TOKEN"),
         ha_entity_id=os.environ.get("HA_ENTITY_ID"),
-        monitored_device_name=os.environ.get("MONITORED_DEVICE"),
         log_level=args.log_level)
 
 
